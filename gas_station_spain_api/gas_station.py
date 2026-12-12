@@ -220,9 +220,7 @@ async def _cached_json(
         if failed and now < failed[0]:
             raise GasStationServerUnavailableException(failed[1])
         try:
-            result = await _fetch_json(
-                url, json_data=json_data, form_data=form_data
-            )
+            result = await _fetch_json(url, json_data=json_data, form_data=form_data)
         except GasStationServerUnavailableException as error:
             _server_errors[key] = (
                 time.monotonic() + SERVER_ERROR_COOLDOWN_SECONDS,
@@ -247,7 +245,9 @@ async def get_gas_stations(
         json_data={
             "tipoEstacion": "EESS",
             "idProvincia": int(province_id) if province_id is not None else None,
-            "idMunicipio": int(municipality_id) if municipality_id is not None else None,
+            "idMunicipio": int(municipality_id)
+            if municipality_id is not None
+            else None,
             "idProducto": int(product_id) if product_id is not None else None,
         },
     )

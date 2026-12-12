@@ -13,61 +13,70 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - name: Probe original endpoints and current ministry API (bounded, read only)
+      - name: Validate actual fuel prices and municipality listing from original API
         run: |
           python - <<'PY'
-          import json
-          import ssl
-          import urllib.error
-          import urllib.request
-          import time
+          import json, time, urllib.error, urllib.parse, urllib.request
 
-          tests = [
-              ("geoportal_web", "GET",
-               "https://geoportalgasolineras.es/geoportal-instalaciones/Inicio", None),
-              ("old_provinces", "GET",
-               "https://geoportalgasolineras.es/geoportal/rest/getProvincias", None),
-              ("old_station_6738", "GET",
-               "https://geoportalgasolineras.es/geoportal/rest/6738/busquedaEstacionPrecio", None),
-              ("old_stations_41", "POST",
-               "https://geoportalgasolineras.es/geoportal/rest/busquedaEstaciones",
-               {"tipoEstacion": "EESS", "idProvincia": 41,
-                "idMunicipio": None, "idProducto": 1}),
-              ("ministry_municipality_355", "GET",
-               "https://sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/FiltroMunicipio/355", None),
-          ]
-          for name, method, url, payload in tests:
-              data = json.dumps(payload).encode() if payload is not None else None
+          def call(label, url, method="GET", data=None, json_data=False):
+              payload = None
+              if data is not None:
+                  payload = (json.dumps(data).encode() if json_data else
+                             urllib.parse.urlencode(data).encode())
               req = urllib.request.Request(
-                  url, method=method, data=data,
+                  url, method=method, data=payload,
                   headers={"Accept": "application/json",
                            "User-Agent": "HomeAssistant-GasStation-Diagnostic/1.0",
-                           **({"Content-Type": "application/json"} if data else {})},
-              )
-              started = time.monotonic()
+                           **({"Content-Type": "application/json" if json_data else
+                                "application/x-www-form-urlencoded"} if data is not None else {})})
+              start=time.monotonic()
               try:
                   try:
-                      response = urllib.request.urlopen(req, timeout=16)
-                  except urllib.error.HTTPError as error:
-                      response = error
-                  with response:
-                      body = response.read(150_000)
-                      status = response.status
-                      mime = response.headers.get("Content-Type", "")
-                      final = response.url
-                  try:
-                      obj = json.loads(body)
-                      schema = list(obj)[:12] if isinstance(obj, dict) else type(obj).__name__
-                      size = len(obj.get("ListaEESSPrecio", [])) if isinstance(obj, dict) else None
-                      json_ok = True
-                  except (ValueError, UnicodeDecodeError):
-                      schema, size, json_ok = None, None, False
-                  print(json.dumps({"test": name, "status": status, "mime": mime,
-                      "is_json": json_ok, "keys": schema, "station_count": size,
-                      "final_url": final, "seconds": round(time.monotonic()-started, 2)},
-                      ensure_ascii=False))
-              except Exception as error:
-                  print(json.dumps({"test":name, "error_type": type(error).__name__,
-                      "error": str(error)[:250],
-                      "seconds": round(time.monotonic()-started, 2)},ensure_ascii=False))
+                      resp=urllib.request.urlopen(req,timeout=18)
+                  except urllib.error.HTTPError as ex:
+                      resp=ex
+                  with resp:
+                      code=resp.status
+                      mime=resp.headers.get("Content-Type","")
+                      body=resp.read(3_000_000)
+                  try: obj=json.loads(body); ok=True
+                  except (ValueError,UnicodeDecodeError): obj=None; ok=False
+                  out={"test":label,"status":code,"mime":mime,"bytes":len(body),
+                       "is_json":ok,"seconds":round(time.monotonic()-start,2)}
+                  if isinstance(obj,dict):
+                      out["keys"]=list(obj)[:16]
+                      if "eessId" in obj:
+                          out["station_id"]=obj.get("eessId")
+                          out["price95"]=obj.get("precioGasolina95E5")
+                          out["address_present"]=bool(obj.get("direccion"))
+                      if "estaciones" in obj:
+                          out["station_count"]=len(obj["estaciones"])
+                  elif isinstance(obj,list):
+                      out["length"]=len(obj)
+                  print(json.dumps(out,ensure_ascii=False))
+                  return obj
+              except Exception as ex:
+                  print(json.dumps({"test":label,"error":type(ex).__name__,
+                    "detail":str(ex)[:180]}))
+                  return None
+
+          base="https://geoportalgasolineras.es/geoportal/rest/"
+          for id in (6738,14255,16206):
+              call(f"station_{id}",base+f"{id}/busquedaEstacionPrecio")
+          cities=call("old_municipalities_sevilla",base+"getMunicipios",
+                      "POST",{"idProvincia":"41"})
+          municipality=None
+          if isinstance(cities,list):
+              m=next((x for x in cities if "RINCONADA" in
+                      str(x.get("desMunicipio","")).upper()),None)
+              municipality=m.get("id") if m else None
+              print(json.dumps({"la_rinconada_id":municipality}))
+          if municipality:
+              call("old_stations_la_rinconada",base+"busquedaEstaciones",
+                   "POST",{"tipoEstacion":"EESS","idProvincia":41,
+                   "idMunicipio":municipality,"idProducto":1},True)
+          call("old_provinces",base+"getProvincias")
+          call("ministry_355","https://sedeaplicaciones.minetur.gob.es/"
+               "ServiciosRESTCarburantes/PreciosCarburantes/"
+               "EstacionesTerrestres/FiltroMunicipio/355")
           PY

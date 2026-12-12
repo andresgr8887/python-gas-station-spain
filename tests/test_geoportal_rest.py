@@ -1,4 +1,4 @@
-# pylint: disable=protected-access,unused-argument,missing-function-docstring,missing-class-docstring
+# pylint: disable=protected-access,unused-argument,missing-function-docstring,missing-class-docstring,redefined-outer-name
 """Regression tests for the original Geoportal JSON API, using offline fixtures."""
 
 from unittest.mock import AsyncMock
@@ -33,6 +33,7 @@ SEARCH_ITEM = {
 @pytest.fixture
 def geoportal(monkeypatch):
     """Provide legacy GET and POST response shapes without network access."""
+
     async def get(url, *, json_data=None, form_data=None):
         if url.endswith("/6738/busquedaEstacionPrecio"):
             return STATION
@@ -138,7 +139,8 @@ async def test_invalid_geoportal_json_rejected(monkeypatch):
 async def test_empty_station_search_is_valid(monkeypatch):
     """An explicitly empty station list is not a network error."""
     monkeypatch.setattr(
-        api, "_cached_json",
+        api,
+        "_cached_json",
         AsyncMock(return_value={"estaciones": []}),
     )
     assert await api.get_gas_stations(province_id=41) == []

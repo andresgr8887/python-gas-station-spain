@@ -1,0 +1,73 @@
+name: Compare Geoportal and Ministry endpoints
+
+on:
+  push:
+    branches: [investigate/geoportal-2026-12]
+    paths:
+      - .github/workflows/compare-geoportal.yml
+  workflow_dispatch:
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe original endpoints and current ministry API (bounded, read only)
+        run: |
+          python - <<'PY'
+          import json
+          import ssl
+          import urllib.error
+          import urllib.request
+          import time
+
+          tests = [
+              ("geoportal_web", "GET",
+               "https://geoportalgasolineras.es/geoportal-instalaciones/Inicio", None),
+              ("old_provinces", "GET",
+               "https://geoportalgasolineras.es/geoportal/rest/getProvincias", None),
+              ("old_station_6738", "GET",
+               "https://geoportalgasolineras.es/geoportal/rest/6738/busquedaEstacionPrecio", None),
+              ("old_stations_41", "POST",
+               "https://geoportalgasolineras.es/geoportal/rest/busquedaEstaciones",
+               {"tipoEstacion": "EESS", "idProvincia": 41,
+                "idMunicipio": None, "idProducto": 1}),
+              ("ministry_municipality_355", "GET",
+               "https://sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/FiltroMunicipio/355", None),
+          ]
+          for name, method, url, payload in tests:
+              data = json.dumps(payload).encode() if payload is not None else None
+              req = urllib.request.Request(
+                  url, method=method, data=data,
+                  headers={"Accept": "application/json",
+                           "User-Agent": "HomeAssistant-GasStation-Diagnostic/1.0",
+                           **({"Content-Type": "application/json"} if data else {})},
+              )
+              started = time.monotonic()
+              try:
+                  try:
+                      response = urllib.request.urlopen(req, timeout=16)
+                  except urllib.error.HTTPError as error:
+                      response = error
+                  with response:
+                      body = response.read(150_000)
+                      status = response.status
+                      mime = response.headers.get("Content-Type", "")
+                      final = response.url
+                  try:
+                      obj = json.loads(body)
+                      schema = list(obj)[:12] if isinstance(obj, dict) else type(obj).__name__
+                      size = len(obj.get("ListaEESSPrecio", [])) if isinstance(obj, dict) else None
+                      json_ok = True
+                  except (ValueError, UnicodeDecodeError):
+                      schema, size, json_ok = None, None, False
+                  print(json.dumps({"test": name, "status": status, "mime": mime,
+                      "is_json": json_ok, "keys": schema, "station_count": size,
+                      "final_url": final, "seconds": round(time.monotonic()-started, 2)},
+                      ensure_ascii=False))
+              except Exception as error:
+                  print(json.dumps({"test":name, "error_type": type(error).__name__,
+                      "error": str(error)[:250],
+                      "seconds": round(time.monotonic()-started, 2)},ensure_ascii=False))
+          PY
